@@ -1255,6 +1255,7 @@ mod tests {
             model: None,
             duration_minutes: None,
             is_live: false,
+            unanswered_question_at: None,
             error_count: 0,
             prompt_count: 0,
             title: None,

@@ -157,6 +157,8 @@ export default function ExpandedApp() {
   const { agents, loading, cloudSyncing, lastUpdated, fetchAgents } = useAgents()
   const [sessions, setSessions] = useState<SessionEntry[]>([])
   const [sessionsLoading, setSessionsLoading] = useState(true)
+  const [sessionsError, setSessionsError] = useState(false)
+  const [sessionsUpdatedAt, setSessionsUpdatedAt] = useState<Date | null>(null)
   const [selectedSession, setSelectedSession] = useState<SessionEntry | null>(null)
   const [repos, setRepos] = useState<RepoWorktrees[]>([])
   const [repoScanEnabled, setRepoScanEnabled] = useState(() => !!localStorage.getItem(REPO_SCAN_STORAGE_KEY))
@@ -174,8 +176,8 @@ export default function ExpandedApp() {
 
   const fetchSessions = useCallback((limit: number) => {
     return invoke<SessionEntry[]>('list_sessions', { limit, offset: 0 })
-      .then(s => { setSessions(s); setSessionsLoading(false); return true })
-      .catch(() => { setSessionsLoading(false); return false })
+      .then(s => { setSessions(s); setSessionsError(false); setSessionsUpdatedAt(new Date()); setSessionsLoading(false); return true })
+      .catch(() => { setSessionsError(true); setSessionsLoading(false); return false })
   }, [])
 
   useEffect(() => { fetchSessions(300) }, [fetchSessions])
@@ -403,6 +405,8 @@ export default function ExpandedApp() {
           <SessionsSection
             sessions={sessions}
             loading={sessionsLoading}
+            loadError={sessionsError}
+            updatedAt={sessionsUpdatedAt}
             selected={selectedSession}
             onSelect={setSelectedSession}
             onRefresh={refreshAll}
@@ -612,9 +616,11 @@ function sessionTimeCutoff(f: SessionTimeFilter): number {
   return Date.now() - 7 * 86_400_000
 }
 
-function SessionsSection({ sessions, loading, selected, onSelect, onRefresh, onLoadMore, hasMore, scope, onClearScope, agentPreset }: {
+function SessionsSection({ sessions, loading, loadError, updatedAt, selected, onSelect, onRefresh, onLoadMore, hasMore, scope, onClearScope, agentPreset }: {
   sessions: SessionEntry[]
   loading: boolean
+  loadError: boolean
+  updatedAt: Date | null
   selected: SessionEntry | null
   onSelect: (s: SessionEntry) => void
   onRefresh: () => void | Promise<unknown>
@@ -650,6 +656,9 @@ function SessionsSection({ sessions, loading, selected, onSelect, onRefresh, onL
           <h2 className="text-[17px] font-semibold tracking-tight">Sessions</h2>
           <p className="text-[13px] text-[var(--c-text-3)] mt-0.5">
             Claude, Codex, Gemini and Antigravity conversation history across your projects
+          </p>
+          <p className={`text-[11px] mt-1 ${loadError ? 'text-rose-400' : 'text-[var(--c-text-3)]'}`} role={loadError ? 'alert' : undefined}>
+            {loadError ? (sessions.length ? 'Refresh failed; showing previously loaded sessions.' : 'Could not load sessions. Try refreshing.') : updatedAt ? `Updated ${updatedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'Loading session history…'}
           </p>
         </div>
         <RefreshButton onClick={onRefresh} busy={loading} />

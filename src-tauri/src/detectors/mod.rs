@@ -38,7 +38,7 @@ pub fn detect_all() -> Vec<Agent> {
 /// Looks for YAML frontmatter (--- ... ---) and extracts the `description:` field.
 /// Falls back to the first non-empty, non-heading, non-separator line.
 /// Truncates to 120 characters.
-fn skill_md_candidates(skill_path: &std::path::Path) -> Option<[std::path::PathBuf; 2]> {
+pub(crate) fn skill_md_candidates(skill_path: &std::path::Path) -> Option<[std::path::PathBuf; 2]> {
     if skill_path.is_file() {
         // Flat .md skill file — the file itself is the content
         let stem = skill_path.file_stem()?.to_string_lossy().into_owned();
@@ -63,15 +63,14 @@ fn fnv1a(data: &[u8]) -> u64 {
 }
 
 pub fn parse_skill_content_hash(skill_path: &std::path::Path) -> Option<String> {
-    for candidate in skill_md_candidates(skill_path)?.iter() {
-        if !candidate.exists() {
-            continue;
-        }
-        if let Ok(bytes) = std::fs::read(candidate) {
-            return Some(format!("{:016x}", fnv1a(&bytes)));
-        }
-    }
-    None
+    skill_md_candidates(skill_path)?
+        .iter()
+        .find_map(|candidate| skill_document_content_hash(candidate))
+}
+
+pub(crate) fn skill_document_content_hash(path: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(format!("{:016x}", fnv1a(&bytes)))
 }
 
 pub fn parse_skill_description(skill_path: &std::path::Path) -> Option<String> {

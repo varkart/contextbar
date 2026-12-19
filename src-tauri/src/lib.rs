@@ -4,10 +4,13 @@ pub(crate) mod capabilities;
 pub(crate) mod db;
 pub(crate) mod detectors;
 pub(crate) mod doctor;
+mod repo_setup;
 pub(crate) mod engine;
 pub(crate) mod error;
 pub(crate) mod installer;
 pub(crate) mod kb;
+mod local_mcp;
+pub use local_mcp::run as run_mcp;
 mod mcp_client;
 pub(crate) mod models;
 pub(crate) mod permissions;
@@ -108,6 +111,27 @@ fn open_expanded_window(app: tauri::AppHandle, section: Option<String>) {
 fn get_skill_full_description(path: String) -> Option<String> {
     let canonical = validate_tool_path(&path).ok()?;
     detectors::read_skill_file_content(&canonical)
+}
+
+#[tauri::command]
+async fn get_skill_provenance(
+    db: tauri::State<'_, db::DbState>,
+    path: String,
+) -> Result<engine::skill_provenance::SkillProvenance, String> {
+    if validate_tool_path(&path).is_err() {
+        return Ok(engine::skill_provenance::SkillProvenance::default());
+    }
+    Ok(engine::skill_provenance::inspect(std::path::Path::new(&path), &db).await)
+}
+
+#[tauri::command]
+fn set_skill_source(
+    db: tauri::State<'_, db::DbState>,
+    path: String,
+    url: String,
+) -> Result<String, String> {
+    validate_tool_path(&path)?;
+    engine::skill_provenance::record_user_source(&db, std::path::Path::new(&path), &url)
 }
 
 #[tauri::command]
@@ -779,6 +803,23 @@ fn search_transcripts(
 }
 
 #[tauri::command]
+fn get_transcript_indexing(db: tauri::State<'_, db::DbState>) -> bool { db::transcript_indexing_enabled(&db) }
+
+#[tauri::command]
+fn set_transcript_indexing(db: tauri::State<'_, db::DbState>, enabled: bool) -> Result<(), String> { db::set_transcript_indexing(&db, enabled) }
+
+#[tauri::command]
+fn clear_transcript_index(db: tauri::State<'_, db::DbState>) -> Result<(), String> { db::clear_transcript_index(&db) }
+
+#[tauri::command]
+fn get_local_mcp_executable() -> Result<String, String> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .ok_or_else(|| "Could not locate the Context Bar executable.".into())
+}
+
+#[tauri::command]
 fn get_session_insights(
     db: tauri::State<'_, db::DbState>,
     since_ms: u64,
@@ -844,10 +885,56 @@ async fn get_agent_activity(since_ms: u64) -> Vec<engine::sessions::AgentActivit
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
+async fn create_worktree(
+    repo_path: String,
+    branch: String,
+    base_branch: Option<String>,
+) -> Result<String, String> {
+    let root = validate_tool_path(&repo_path)?;
+    tokio::task::spawn_blocking(move || {
+        engine::worktrees::create_worktree(&root, &branch, base_branch.as_deref())
+            .map(|path| path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn merge_worktree(
+    repo_path: String,
+    worktree_path: String,
+    source_branch: String,
+    target_branch: String,
+) -> Result<engine::worktrees::WorktreeMerge, String> {
+    let root = validate_tool_path(&repo_path)?;
+    let source = validate_tool_path(&worktree_path)?;
+    tokio::task::spawn_blocking(move || {
+        engine::worktrees::merge_worktree(&root, &source, &source_branch, &target_branch)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn list_worktrees() -> Vec<engine::worktrees::RepoWorktrees> {
     tokio::task::spawn_blocking(engine::worktrees::list_worktrees)
         .await
         .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn check_repo_setup(worktree_path: String) -> Result<repo_setup::RepoSetupReport, String> {
+    let path = validate_tool_path(&worktree_path)?;
+    tokio::task::spawn_blocking(move || repo_setup::check(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn review_worktree(worktree_path: String) -> Result<engine::worktrees::WorktreeReview, String> {
+    let path = validate_tool_path(&worktree_path)?;
+    tokio::task::spawn_blocking(move || engine::worktrees::review_worktree(&path))
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1124,7 +1211,7 @@ fn skill_dir_for(agent_id: &str) -> Result<SkillWriteTarget, String> {
                     flat_files: false,
                 });
             }
-            SkillSourceSpec::ExtensionDirSkills { .. } => {
+            SkillSourceSpec::ExtensionDirSkills { .. } | SkillSourceSpec::CodexPluginCache { .. } => {
                 // plugin dirs are read-only — try next source
             }
         }
@@ -1829,7 +1916,7 @@ fn set_skill_active(
                 .enumerate()
                 .find(|(idx, s)| s.id.as_deref().unwrap_or(&format!("source_{idx}")) == sid);
             if let Some((_, source)) = matched {
-                if let SkillSourceSpec::ExtensionDirSkills { .. } = &source.spec {
+                if matches!(&source.spec, SkillSourceSpec::ExtensionDirSkills { .. } | SkillSourceSpec::CodexPluginCache { .. }) {
                     return Err(
                         "Plugin skills cannot be toggled individually — disable the plugin instead"
                             .to_string(),
@@ -2954,6 +3041,10 @@ pub fn run() {
             list_session_projects,
             get_history_stats,
             list_worktrees,
+            create_worktree,
+            merge_worktree,
+            review_worktree,
+            check_repo_setup,
             remove_worktree,
             delete_branch,
             get_open_prs,
@@ -2968,6 +3059,10 @@ pub fn run() {
             open_in_vscode,
             warm_session_stats,
             search_transcripts,
+            get_transcript_indexing,
+            set_transcript_indexing,
+            clear_transcript_index,
+            get_local_mcp_executable,
             get_usage_windows,
             get_session_meta,
             set_session_pinned,
@@ -2992,6 +3087,8 @@ pub fn run() {
             get_commit_activity,
             get_agent_activity,
             get_skill_full_description,
+            get_skill_provenance,
+            set_skill_source,
             hide_window,
             open_expanded_window,
             get_version,

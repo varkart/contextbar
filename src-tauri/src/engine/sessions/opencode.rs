@@ -246,6 +246,7 @@ fn list_from_db(limit: usize) -> Vec<SessionEntry> {
                     model: model_id_from_json(model.as_deref()),
                     duration_minutes: super::session_duration_minutes(created, ts),
                     is_live: now_ms().saturating_sub(ts) < 300_000,
+                    unanswered_question_at: None,
                     error_count: 0,
                     prompt_count: prompt_count.max(0) as u32,
                     title: (!title.trim().is_empty()).then_some(title),

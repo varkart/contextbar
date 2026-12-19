@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { skillOrigin, type SkillProvenance } from './skillOrigin'
+import { useState, useEffect, useRef, useCallback, type FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -157,6 +158,112 @@ const ChevronLeft = () => (
   </svg>
 )
 
+function SkillOriginSection({ skill, sourceUrl }: { skill: Skill; sourceUrl: string | null }) {
+  const [provenance, setProvenance] = useState<SkillProvenance | null>(null)
+  const [draft, setDraft] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    invoke<SkillProvenance>('get_skill_provenance', { path: skill.path })
+      .then(result => { if (!cancelled) setProvenance(result ?? {}) })
+      .catch(() => { if (!cancelled) setProvenance({}) })
+    return () => { cancelled = true }
+  }, [skill.path])
+
+  const saveSource = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (saving || !draft?.trim()) return
+    setSaving(true)
+    setSaveError(null)
+    try {
+      const url = await invoke<string>('set_skill_source', { path: skill.path, url: draft.trim() })
+      setProvenance(previous => ({ ...previous, userProvidedSourceUrl: url }))
+      setDraft(null)
+    } catch (error) {
+      setSaveError(String(error))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const recordedSource = provenance?.userProvidedSourceUrl
+  const detectedLinks = [
+    ['Manifest repository', provenance?.manifestRepositoryUrl],
+    ['Install source', provenance?.installSourceUrl],
+    ['Git remote', provenance?.checkoutRemoteUrl],
+  ] as const
+  const hasOrigin = sourceUrl || recordedSource || provenance?.declaredAuthor
+    || provenance?.declaredPublisher || detectedLinks.some(([, url]) => url)
+
+  return (
+    <section aria-label="Skill source" className="px-4 py-3 border-b border-[var(--c-border)]">
+      <h2 className="text-[13px] font-semibold text-indigo-500 mb-2">Origin</h2>
+      <dl className="space-y-1.5 text-[12px]">
+        {skillOrigin(skill, sourceUrl ?? undefined, provenance).map(row => (
+          <div key={row.label} className="flex gap-3">
+            <dt className="text-[var(--c-text-3)] w-24 shrink-0">{row.label}</dt>
+            <dd className="text-[var(--c-text-2)] break-all">{row.value}</dd>
+          </div>
+        ))}
+        {detectedLinks
+          .filter((entry, i, all) => entry[1] && entry[1] !== sourceUrl && all.findIndex(other => other[1] === entry[1]) === i)
+          .map(([label, url]) => (
+            <div key={label} className="flex gap-3">
+              <dt className="text-[var(--c-text-3)] w-24 shrink-0">{label}</dt>
+              <dd className="min-w-0"><SourceLink url={url!} accent="indigo" showLabel={false} /></dd>
+            </div>
+          ))}
+        {recordedSource && (
+          <div className="flex gap-3">
+            <dt className="text-[var(--c-text-3)] w-24 shrink-0">User-provided source</dt>
+            <dd className="min-w-0"><SourceLink url={recordedSource} accent="indigo" showLabel={false} /></dd>
+          </div>
+        )}
+      </dl>
+      {sourceUrl && <div className="mt-2"><SourceLink url={sourceUrl} accent="indigo" /></div>}
+      {provenance && !hasOrigin && <p className="text-[11px] text-[var(--c-text-3)] mt-2">Original repository or author is not recorded.</p>}
+      <p className="text-[11px] text-[var(--c-text-3)] mt-2 break-all font-mono">{skill.path}</p>
+      {draft === null ? (
+        provenance && (
+          <button
+            type="button"
+            onClick={() => { setSaveError(null); setDraft(recordedSource ?? '') }}
+            className="mt-2 text-[12px] text-indigo-500 hover:text-indigo-400"
+          >
+            {recordedSource ? 'Edit source' : 'Add source'}
+          </button>
+        )
+      ) : (
+        <form onSubmit={saveSource} className="mt-2 space-y-2">
+          <label className="block text-[12px] text-[var(--c-text-2)]">
+            Source URL
+            <input
+              type="text"
+              inputMode="url"
+              autoFocus
+              value={draft}
+              disabled={saving}
+              onChange={event => setDraft(event.target.value)}
+              className="block w-full mt-1 px-2 py-1 rounded border border-[var(--c-border)] bg-[var(--c-surface)] text-[var(--c-text)]"
+            />
+          </label>
+          {saveError && <p role="alert" className="text-[12px] text-rose-400">{saveError}</p>}
+          <div className="flex gap-3 text-[12px]">
+            <button type="submit" disabled={saving || !draft.trim()} className="text-indigo-500 hover:text-indigo-400 disabled:opacity-50">
+              {saving ? 'Saving…' : 'Save'}
+            </button>
+            <button type="button" disabled={saving} onClick={() => setDraft(null)} className="text-[var(--c-text-2)]">
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
+  )
+}
+
 export default function SkillDetailPanel({ skill: initialSkill, agentId, onToggled, onBack, allAgents, variants }: SkillDetailPanelProps) {
   // Variant switcher — active skill may change if user picks a different variant
   const hasVariants = variants && variants.length > 1 &&
@@ -177,7 +284,7 @@ export default function SkillDetailPanel({ skill: initialSkill, agentId, onToggl
   // user used "Add skill → from URL" — fall back to that so the origin is
   // still shown even when the skill's own file has no opinion on it.
   const [cachedSource, setCachedSource] = useState<string | null>(null)
-  const displayedSourceUrl = displayedSkill.sourceUrl ?? skill.sourceUrl ?? cachedSource
+  const displayedSourceUrl = displayedSkill.sourceUrl ?? cachedSource
 
   const [fileTree, setFileTree] = useState<FileEntry | null>(null)
   const [loading, setLoading] = useState(true)
@@ -219,10 +326,14 @@ export default function SkillDetailPanel({ skill: initialSkill, agentId, onToggl
 
   useEffect(() => {
     setCachedSource(null)
-    invoke<CachedSkill | null>('get_skill_cache_status', { skillName: skill.name })
-      .then(cached => setCachedSource(cached?.installMethod === 'url' ? cached.installSource : null))
+    let cancelled = false
+    invoke<CachedSkill | null>('get_skill_cache_status', { skillName: displayedSkill.name })
+      .then(cached => {
+        if (!cancelled) setCachedSource(cached?.installMethod === 'url' && cached.contentHash === displayedSkill.contentHash ? cached.installSource : null)
+      })
       .catch(() => {})
-  }, [skill.name])
+    return () => { cancelled = true }
+  }, [displayedSkill.name, displayedSkill.contentHash, displayedSkill.path])
 
   // Close overlays and reset content when skill changes
   useEffect(() => {
@@ -303,7 +414,7 @@ export default function SkillDetailPanel({ skill: initialSkill, agentId, onToggl
             return (
               <button
                 key={v.path}
-                onClick={() => setActiveVariant(v)}
+                onClick={() => { setActiveVariant(v); setSelectedPathToolId(v.agentId ?? '') }}
                 className={`text-[12px] font-medium px-2 py-0.5 rounded-full border transition-colors flex-shrink-0 ${
                   selected
                     ? `${colors.bg} ${colors.text} border-current/30`
@@ -338,6 +449,12 @@ export default function SkillDetailPanel({ skill: initialSkill, agentId, onToggl
           </div>
         )}
 
+        <SkillOriginSection
+          key={JSON.stringify([displayedPath, displayedSkill.contentHash])}
+          skill={displayedSkill}
+          sourceUrl={displayedSourceUrl}
+        />
+
         {/* Installed on */}
         {allAgents && (
           <SkillInstalledOn
@@ -369,13 +486,7 @@ export default function SkillDetailPanel({ skill: initialSkill, agentId, onToggl
           )}
         </div>
 
-        {/* Path + source link — updates when user selects a provider row above */}
-        <div className="px-4 py-3 border-t border-[var(--c-border)] mt-auto space-y-1.5">
-          {displayedSourceUrl && <SourceLink url={displayedSourceUrl} accent="indigo" />}
-          <p className="text-[12px] text-[var(--c-text-3)] font-mono break-all leading-relaxed">
-            {displayedPath}
-          </p>
-        </div>
+
       </div>
 
       {/* Markdown file viewer — same rendering as the full description */}

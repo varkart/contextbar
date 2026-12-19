@@ -34,6 +34,22 @@ config_key_path = ["skills", "config"]
 path_field = "path"
 enabled_field = "enabled"
 
+# Built-in skills are nested under the hidden .system directory.
+[[skill_sources]]
+id = "codex_system_skills"
+type = "toml_config_directory"
+path = "~/.codex/skills/.system"
+config_file = "~/.codex/config.toml"
+config_key_path = ["skills", "config"]
+path_field = "path"
+enabled_field = "enabled"
+
+[[skill_sources]]
+id = "codex_plugin_cache"
+type = "codex_plugin_cache"
+dir = "~/.codex/plugins/cache"
+config_file = "~/.codex/config.toml"
+
 # MCP servers defined in [mcp_servers] TOML table; toggle via inline enabled field
 [[mcp_sources]]
 id = "config_toml"

@@ -3,9 +3,8 @@
 //! Repos are discovered from every agent's session history (`SessionSource`
 //! project paths across `engine::sessions::sources()` — the same aggregate
 //! the Sessions view uses), deduplicated by the repo's common git dir so
-//! multiple worktrees of one repo collapse into a single group. Everything
-//! is read-only except `remove_worktree`, which refuses to touch a worktree
-//! that is dirty or not fully merged into the base branch.
+//! multiple worktrees of one repo collapse into a single group. Git mutations
+//! are explicit operations with checks for the selected repo and worktree.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -32,6 +31,26 @@ pub struct WorktreeInfo {
     /// disk, not a live network check, so this can lag behind reality until
     /// the next fetch.
     pub has_remote: bool,
+    #[serde(default)]
+    pub diff_stat: Option<WorktreeDiffStat>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeDiffStat {
+    pub base_ref: String,
+    pub files_changed: u64,
+    pub insertions: u64,
+    pub deletions: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeReview {
+    pub base_ref: Option<String>,
+    pub committed_diff: String,
+    pub working_diff: String,
+    pub untracked_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,6 +138,199 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
         return None;
     }
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+pub fn create_worktree(
+    root: &Path,
+    branch: &str,
+    base_branch: Option<&str>,
+) -> Result<PathBuf, String> {
+    static CREATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = CREATE_LOCK.lock().map_err(|_| "Worktree creation is unavailable.")?;
+    let top = git(root, &["rev-parse", "--show-toplevel"])
+        .and_then(|p| PathBuf::from(p).canonicalize().ok());
+    if top.as_deref() != Some(root) {
+        return Err("Choose the root of a Git checkout.".into());
+    }
+    if branch.is_empty()
+        || branch.len() > 100
+        || branch.starts_with('-')
+        || !branch.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+        || git(root, &["check-ref-format", "--branch", branch]).as_deref() != Some(branch)
+    {
+        return Err("Enter a valid branch name using up to 100 letters, numbers, periods, hyphens, underscores, or slashes.".into());
+    }
+    let new_ref = format!("refs/heads/{branch}");
+    if git(root, &["show-ref", "--verify", "--", &new_ref]).is_some() {
+        return Err(format!("Branch {branch} already exists."));
+    }
+    let base_ref = base_branch
+        .map(|name| format!("refs/heads/{name}"))
+        .unwrap_or_else(|| "HEAD".into());
+    if base_branch.is_some() && git(root, &["check-ref-format", &base_ref]).is_none() {
+        return Err("Choose a valid local base branch.".into());
+    }
+    let revision = format!("{base_ref}^{{commit}}");
+    let base = git(root, &["rev-parse", "--verify", "--end-of-options", &revision])
+        .ok_or("The selected base has no available commit.")?;
+
+    let parent = root.parent().ok_or("Cannot find the repo's parent directory.")?;
+    crate::validate_tool_path(parent.to_str().ok_or("Invalid repo parent path.")?)?;
+    let repo_name = root.file_name().ok_or("Cannot find the repo folder name.")?;
+    let store = parent.join(".context-bar-worktrees");
+    if store == root {
+        return Err("The repo folder name is reserved for Context Bar worktrees.".into());
+    }
+    ensure_worktree_container(&store)?;
+    let repo_store = store.join(repo_name);
+    ensure_worktree_container(&repo_store)?;
+    // A slash in a Git branch stays part of one folder name. Literal '%'
+    // is excluded above so distinct branch names map to distinct folders.
+    let dest = repo_store.join(branch.replace('/', "%2F"));
+    match std::fs::symlink_metadata(&dest) {
+        Ok(_) => return Err(format!("The worktree destination already exists: {}", dest.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Cannot check the worktree destination: {e}")),
+    }
+
+    let result = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "core.hooksPath=/dev/null", "worktree", "add", "-b", branch, "--"])
+        .arg(&dest)
+        .arg(base)
+        .output()
+        .map_err(|e| format!("Could not start Git: {e}"))?;
+    if !result.status.success() {
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        return Err(format!("Git could not create the worktree: {}", stderr.trim()));
+    }
+    Ok(dest)
+}
+
+fn ensure_worktree_container(path: &Path) -> Result<(), String> {
+    match std::fs::create_dir(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(format!("Cannot create {}: {e}", path.display())),
+    }
+    if path.canonicalize().ok().as_deref() != Some(path) || !path.is_dir() {
+        return Err(format!("Cannot use {} as a worktree folder.", path.display()));
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum WorktreeMerge {
+    Merged,
+    AlreadyMerged,
+    Conflicts { paths: Vec<String> },
+}
+
+fn check_merge_checkout(path: &Path, branch_ref: &str, label: &str) -> Result<(), String> {
+    if git(path, &["symbolic-ref", "--quiet", "HEAD"]).as_deref() != Some(branch_ref) {
+        return Err(format!("The {label} checkout switched branches. Refresh Repos and try again."));
+    }
+    let git_dir = git(path, &["rev-parse", "--absolute-git-dir"])
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("Could not read Git state for the {label} checkout."))?;
+    for marker in [
+        "MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+        "rebase-merge", "rebase-apply", "sequencer", "BISECT_START",
+    ] {
+        match std::fs::symlink_metadata(git_dir.join(marker)) {
+            Ok(_) => return Err(format!("Finish the Git operation in the {label} checkout first.")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Could not check Git state for the {label} checkout: {e}")),
+        }
+    }
+    let status = git(path, &["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"])
+        .ok_or_else(|| format!("Could not read file status for the {label} checkout."))?;
+    if !status.is_empty() {
+        return Err(format!("Commit or stash the changes in the {label} checkout first."));
+    }
+    Ok(())
+}
+
+pub fn merge_worktree(
+    root: &Path,
+    source: &Path,
+    source_branch: &str,
+    target_branch: &str,
+) -> Result<WorktreeMerge, String> {
+    static MERGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = MERGE_LOCK.lock().map_err(|_| "Worktree merge is unavailable.")?;
+    if source == root || source_branch == target_branch || base_branch(root) != target_branch {
+        return Err("The checkout or base branch changed. Refresh Repos and try again.".into());
+    }
+    let listing = git(root, &["worktree", "list", "--porcelain"])
+        .ok_or("Could not verify the repo worktrees.")?;
+    let entries = parse_worktree_list(&listing);
+    let matches_checkout = |listed: &Path, expected: &Path| {
+        listed.canonicalize().ok().as_deref() == Some(expected)
+    };
+    if !entries.first().is_some_and(|(path, branch, detached)| {
+        !detached && branch.as_deref() == Some(target_branch) && matches_checkout(path, root)
+    }) || !entries.iter().skip(1).any(|(path, branch, detached)| {
+        !detached && branch.as_deref() == Some(source_branch) && matches_checkout(path, source)
+    }) {
+        return Err("Check out the selected base in the primary checkout and refresh Repos.".into());
+    }
+    let source_ref = format!("refs/heads/{source_branch}");
+    let target_ref = format!("refs/heads/{target_branch}");
+    check_merge_checkout(source, &source_ref, "source")?;
+    check_merge_checkout(root, &target_ref, "primary")?;
+    let source_commit = git(root, &["rev-parse", "--verify", "--end-of-options", &format!("{source_ref}^{{commit}}")])
+        .ok_or("Could not resolve the source commit.")?;
+    let target_commit = git(root, &["rev-parse", "--verify", "--end-of-options", &format!("{target_ref}^{{commit}}")])
+        .ok_or("Could not resolve the target commit.")?;
+    let ancestor = Command::new("git").arg("-C").arg(root)
+        .args(["merge-base", "--is-ancestor", &source_commit, &target_commit])
+        .status().map_err(|e| format!("Could not check merge history: {e}"))?;
+    match ancestor.code() {
+        Some(0) => return Ok(WorktreeMerge::AlreadyMerged),
+        Some(1) => {}
+        _ => return Err("Could not check merge history.".into()),
+    }
+
+    // Override branch defaults that could add a conflict resolution option
+    // such as -X ours or turn the requested merge into a squash.
+    let merge_options = format!("branch.{target_branch}.mergeOptions=");
+    let message = format!("Merge branch '{source_branch}' into {target_branch}");
+    if git(root, &["symbolic-ref", "--quiet", "HEAD"]).as_deref() != Some(target_ref.as_str())
+        || git(root, &["rev-parse", "--verify", "HEAD^{commit}"]).as_deref() != Some(target_commit.as_str())
+    {
+        return Err("The primary checkout changed. Refresh Repos and confirm the merge again.".into());
+    }
+    let result = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "-c", "core.hooksPath=/dev/null",
+            "-c", "rerere.enabled=false",
+            "-c", &merge_options,
+            "merge", "--no-ff", "--no-edit", "--no-autostash", "-m", &message, "--", &source_commit,
+        ])
+        .output()
+        .map_err(|e| format!("Could not start Git: {e}"))?;
+    if result.status.success() {
+        return Ok(WorktreeMerge::Merged);
+    }
+    if let Ok(conflicts) = Command::new("git").arg("-C").arg(root)
+        .args(["diff", "--no-ext-diff", "--name-only", "--diff-filter=U", "-z", "--"])
+        .output() {
+        if conflicts.status.success() && !conflicts.stdout.is_empty() {
+            return Ok(WorktreeMerge::Conflicts {
+                paths: String::from_utf8_lossy(&conflicts.stdout)
+                    .split_terminator('\0')
+                    .map(str::to_owned)
+                    .collect(),
+            });
+        }
+    }
+    let detail = String::from_utf8_lossy(&result.stderr);
+    Err(format!("Git could not finish the merge. Check the primary checkout's status. {}", detail.trim()))
 }
 
 /// Resolve the repo's base branch: origin/HEAD target if set, else main/master.
@@ -581,7 +793,125 @@ fn inspect_worktree(
         last_commit_ts,
         last_commit_subject,
         has_remote: false,
+        diff_stat: None,
     }
+}
+
+/// Resolve an exact ref so tags and similarly named refs can't affect the
+/// comparison. The fallback HEAD in base_branch isn't a known base branch.
+fn diff_base(root: &Path, base: &str) -> Option<(String, String)> {
+    if base == "HEAD" {
+        return None;
+    }
+    [
+        format!("refs/heads/{base}"),
+        format!("refs/remotes/origin/{base}"),
+    ]
+    .into_iter()
+    .find_map(|reference| {
+        let commit = git(
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{reference}^{{commit}}"),
+            ],
+        )?;
+        Some((reference, commit))
+    })
+}
+
+fn worktree_diff_stat(path: &Path, base_ref: &str, base_commit: &str) -> Option<WorktreeDiffStat> {
+    let head = git(path, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
+    let bases = git(path, &["merge-base", "--all", base_commit, &head])?;
+    let mut bases = bases.split_whitespace();
+    let merge_base = bases.next()?;
+    if bases.next().is_some() {
+        return None;
+    }
+    let output = git(
+        path,
+        &[
+            "diff",
+            "--numstat",
+            "-z",
+            "--find-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=none",
+            merge_base,
+            &head,
+            "--",
+        ],
+    )?;
+    let mut stat = WorktreeDiffStat {
+        base_ref: base_ref
+            .strip_prefix("refs/heads/")
+            .or_else(|| base_ref.strip_prefix("refs/remotes/"))
+            .unwrap_or(base_ref)
+            .to_string(),
+        files_changed: 0,
+        insertions: 0,
+        deletions: 0,
+    };
+    let mut records = output.split_terminator('\0');
+    while let Some(record) = records.next() {
+        let mut fields = record.splitn(3, '\t');
+        match (fields.next()?, fields.next()?) {
+            ("-", "-") => {} // Binary files count as changed, with no line counts.
+            (insertions, deletions) => {
+                stat.insertions += insertions.parse::<u64>().ok()?;
+                stat.deletions += deletions.parse::<u64>().ok()?;
+            }
+        }
+        if fields.next()?.is_empty() {
+            // A rename has an empty path field followed by two NUL-terminated paths.
+            records.next()?;
+            records.next()?;
+        }
+        stat.files_changed += 1;
+    }
+    Some(stat)
+}
+
+/// Read-only, bounded Git review. Each diff is capped to 256 KiB and each
+/// untracked file list to 200 entries; untracked contents are never read.
+pub fn review_worktree(path: &Path) -> Result<WorktreeReview, String> {
+    const MAX_DIFF: usize = 256 * 1024;
+    let root = git(path, &["rev-parse", "--show-toplevel"])
+        .ok_or("not a readable git worktree")?;
+    let root = PathBuf::from(root);
+    let head = git(path, &["rev-parse", "--verify", "HEAD^{commit}"])
+        .ok_or("worktree has no committed HEAD")?;
+    let base = base_branch(&root);
+    let resolved = diff_base(&root, &base);
+    let (base_ref, committed_diff) = if let Some((reference, commit)) = resolved {
+        let bases = git(path, &["merge-base", "--all", &commit, &head]);
+        let unique_base = bases.filter(|s| !s.is_empty() && s.lines().count() == 1);
+        if let Some(ancestor) = unique_base {
+            (Some(reference), git_bounded(path, &["diff", "--no-ext-diff", "--no-textconv", &ancestor, &head, "--"], MAX_DIFF))
+        } else { (None, String::new()) }
+    } else { (None, String::new()) };
+    let working_diff = git_bounded(path, &["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--"], MAX_DIFF);
+    let untracked_files = git(path, &["ls-files", "--others", "--exclude-standard"])
+        .unwrap_or_default().lines().take(200).map(str::to_owned).collect();
+    Ok(WorktreeReview { base_ref, committed_diff, working_diff, untracked_files })
+}
+
+fn git_bounded(dir: &Path, args: &[&str], limit: usize) -> String {
+    use std::io::Read;
+    let Ok(mut child) = Command::new("git").arg("-C").arg(dir).args(args)
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn() else { return String::new() };
+    let Some(mut stdout) = child.stdout.take() else { return String::new() };
+    let mut bytes = Vec::with_capacity(limit + 1);
+    if stdout.by_ref().take((limit + 1) as u64).read_to_end(&mut bytes).is_err() { return String::new() }
+    let _ = child.wait();
+    let truncated = bytes.len() > limit;
+    bytes.truncate(limit);
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if truncated { text.push_str("\n… diff truncated at 256 KiB …\n"); }
+    text
 }
 
 /// Local branches with no worktree checked out — the counterpart list to
@@ -801,12 +1131,19 @@ pub fn list_worktrees() -> Vec<RepoWorktrees> {
             continue;
         };
         let base = base_branch(&primary_root);
+        let diff_base = diff_base(&primary_root, &base);
         let entries = parse_worktree_list(&listing);
         let mut worktrees: Vec<WorktreeInfo> = entries
             .iter()
             .enumerate()
             .filter(|(_, (p, _, _))| p.is_dir() && !is_internal_agent_worktree(p))
-            .map(|(i, (p, b, d))| inspect_worktree(&primary_root, &base, p, b.clone(), *d, i == 0))
+            .map(|(i, (p, b, d))| {
+                let mut worktree = inspect_worktree(&primary_root, &base, p, b.clone(), *d, i == 0);
+                worktree.diff_stat = diff_base
+                    .as_ref()
+                    .and_then(|(reference, commit)| worktree_diff_stat(p, reference, commit));
+                worktree
+            })
             .collect();
         if worktrees.is_empty() {
             continue;

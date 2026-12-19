@@ -5,6 +5,7 @@ pub mod mcp;
 pub mod resolve;
 pub mod sessions;
 pub mod skill;
+pub(crate) mod skill_provenance;
 pub mod worktrees;
 
 use crate::models::Agent;

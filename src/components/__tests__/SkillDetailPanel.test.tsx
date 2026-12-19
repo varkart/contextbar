@@ -68,8 +68,7 @@ describe('SkillDetailPanel', () => {
   })
 
   it('clicking a markdown file renders it inline', async () => {
-    mockInvoke.mockResolvedValueOnce(fileTree)
-    mockInvoke.mockResolvedValue('# Rendered heading\n\nBody text')
+    mockInvoke.mockImplementation((cmd: string) => cmd === 'read_skill_dir' ? Promise.resolve(fileTree) : Promise.resolve('# Rendered heading\n\nBody text'))
     render(<SkillDetailPanel skill={skill} onBack={vi.fn()} />)
     await waitFor(() => expect(screen.getByText('SKILL.md')).toBeInTheDocument())
     fireEvent.click(screen.getByText('SKILL.md'))
@@ -86,8 +85,7 @@ describe('SkillDetailPanel', () => {
   })
 
   it('shows name, description and other fields from SKILL.md frontmatter in the file view', async () => {
-    mockInvoke.mockResolvedValueOnce(fileTree)
-    mockInvoke.mockResolvedValue('---\nname: impeccable\ndescription: >\n  Polish UI until\n  it shines.\nlicense: MIT\n---\n\n# Usage\n')
+    mockInvoke.mockImplementation((cmd: string) => cmd === 'read_skill_dir' ? Promise.resolve(fileTree) : Promise.resolve('---\nname: impeccable\ndescription: >\n  Polish UI until\n  it shines.\nlicense: MIT\n---\n\n# Usage\n'))
     render(<SkillDetailPanel skill={skill} onBack={vi.fn()} />)
     await waitFor(() => expect(screen.getByText('SKILL.md')).toBeInTheDocument())
     fireEvent.click(screen.getByText('SKILL.md'))
@@ -121,8 +119,7 @@ describe('SkillDetailPanel', () => {
         { name: 'run.sh', path: '~/.claude/skills/impeccable/run.sh', isDir: false, extension: 'sh', children: [] },
       ],
     }
-    mockInvoke.mockResolvedValueOnce(treeWithScript)
-    mockInvoke.mockResolvedValue(undefined)
+    mockInvoke.mockImplementation((cmd: string) => cmd === 'read_skill_dir' ? Promise.resolve(treeWithScript) : Promise.resolve(undefined))
     render(<SkillDetailPanel skill={skill} onBack={vi.fn()} />)
     await waitFor(() => expect(screen.getByText('run.sh')).toBeInTheDocument())
     const row = screen.getByText('run.sh').closest('button')!
@@ -223,7 +220,7 @@ describe('SkillDetailPanel', () => {
       })
       return Promise.resolve(null)
     })
-    render(<SkillDetailPanel skill={skill} onBack={vi.fn()} />)
+    render(<SkillDetailPanel skill={{ ...skill, contentHash: 'abc' }} onBack={vi.fn()} />)
     await waitFor(() => expect(screen.getByText('Source')).toBeInTheDocument())
     expect(screen.getByText('https://github.com/someone/skills/blob/main/impeccable/SKILL.md')).toBeInTheDocument()
   })
@@ -265,5 +262,42 @@ describe('SkillDetailPanel', () => {
     render(<SkillDetailPanel skill={skillWithSource} onBack={vi.fn()} />)
     await waitFor(() => expect(screen.getByText('https://example.com/from-frontmatter')).toBeInTheDocument())
     expect(screen.queryByText('https://example.com/from-install')).not.toBeInTheDocument()
+  })
+
+  it('records a source for the installed copy and shows its GitHub repository', async () => {
+    const url = 'https://github.com/team/review'
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'read_skill_dir') return Promise.resolve(fileTree)
+      if (cmd === 'set_skill_source') return Promise.resolve(url)
+      return Promise.resolve(null)
+    })
+    render(<SkillDetailPanel skill={skill} onBack={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Add source' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Source URL' }), { target: { value: url } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('User-provided source')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: url })).toBeInTheDocument()
+    expect(screen.getByText('team/review')).toBeInTheDocument()
+    expect(mockInvoke).toHaveBeenCalledWith('set_skill_source', { path: skill.path, url })
+    expect(screen.queryByText('Original repository or author is not recorded.')).not.toBeInTheDocument()
+  })
+
+  it('keeps the existing source and draft when editing fails', async () => {
+    const currentUrl = 'https://example.com/review'
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'read_skill_dir') return Promise.resolve(fileTree)
+      if (cmd === 'get_skill_provenance') return Promise.resolve({ userProvidedSourceUrl: currentUrl })
+      if (cmd === 'set_skill_source') return Promise.reject('Enter an HTTP or HTTPS URL without credentials.')
+      return Promise.resolve(null)
+    })
+    render(<SkillDetailPanel skill={skill} onBack={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit source' }))
+    const input = screen.getByRole('textbox', { name: 'Source URL' })
+    expect(input).toHaveValue(currentUrl)
+    fireEvent.change(input, { target: { value: 'file:///skill.md' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Enter an HTTP or HTTPS URL')
+    expect(input).toHaveValue('file:///skill.md')
+    expect(screen.getByRole('button', { name: currentUrl })).toBeInTheDocument()
   })
 })

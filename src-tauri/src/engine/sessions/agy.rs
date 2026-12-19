@@ -108,6 +108,7 @@ fn list_from_root(root: &std::path::Path, limit: usize) -> Vec<SessionEntry> {
                         model: None,
                         duration_minutes: None,
                         is_live: is_live(root, &id),
+                        unanswered_question_at: None,
                         error_count: 0,
                         prompt_count: 1,
                         title: None,

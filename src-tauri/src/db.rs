@@ -41,6 +41,17 @@ fn try_open() -> Result<DbState, AppError> {
     Ok(DbState(Arc::new(Mutex::new(conn))))
 }
 
+pub(crate) fn open_transcript_index_read_only() -> Result<DbState, AppError> {
+    let path = dirs::data_dir()
+        .ok_or_else(|| AppError::Other("cannot resolve data dir".into()))?
+        .join("contextbar").join("contextbar.db");
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    // The UI owns schema updates. Older databases need to be opened in
+    // Context Bar before the index can be exposed to an MCP client.
+    conn.prepare("SELECT value FROM app_preferences LIMIT 0")?;
+    Ok(DbState(Arc::new(Mutex::new(conn))))
+}
+
 /// Exposed for unit tests in other modules that need an in-memory DB.
 #[cfg(test)]
 pub fn migrate_for_test(conn: &mut Connection) {
@@ -359,6 +370,11 @@ fn migrate(conn: &mut Connection) -> Result<(), AppError> {
         conn.pragma_update(None, "user_version", 21)?;
     }
 
+    if version < 22 {
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS app_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
+        conn.pragma_update(None, "user_version", 22)?;
+    }
+
     Ok(())
 }
 
@@ -563,6 +579,7 @@ pub fn set_repo_name(state: &DbState, repo_path: &str, name: Option<&str>) -> Re
 /// Replace the FTS row(s) for a session with fresh transcript text.
 pub fn index_transcript(state: &DbState, session_id: &str, agent: &str, content: &str) {
     let Ok(conn) = state.0.lock() else { return };
+    if conn.query_row("SELECT value FROM app_preferences WHERE key='transcript_indexing'", [], |r| r.get::<_, String>(0)).ok().as_deref() == Some("0") { return; }
     let _ = conn.execute(
         "DELETE FROM session_fts WHERE session_id = ?1",
         rusqlite::params![session_id],
@@ -620,6 +637,7 @@ pub fn search_transcripts(state: &DbState, query: &str, limit: usize) -> Vec<Tra
     let Ok(conn) = state.0.lock() else {
         return vec![];
     };
+    if conn.query_row("SELECT value FROM app_preferences WHERE key='transcript_indexing'", [], |r| r.get::<_, String>(0)).ok().as_deref() == Some("0") { return vec![]; }
     let Ok(mut stmt) = conn.prepare(
         "SELECT f.session_id, f.agent,
                 snippet(session_fts, 0, char(1), char(2), '…', 16),
@@ -647,6 +665,39 @@ pub fn search_transcripts(state: &DbState, query: &str, limit: usize) -> Vec<Tra
     })
     .map(|rows| rows.flatten().collect())
     .unwrap_or_default()
+}
+
+pub fn transcript_indexing_enabled(state: &DbState) -> bool {
+    state.0.lock().ok().and_then(|conn| conn.query_row("SELECT value FROM app_preferences WHERE key='transcript_indexing'", [], |r| r.get::<_, String>(0)).ok()).as_deref() != Some("0")
+}
+
+pub fn set_transcript_indexing(state: &DbState, enabled: bool) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    conn.execute("INSERT INTO app_preferences(key,value) VALUES('transcript_indexing',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [if enabled {"1"} else {"0"}]).map_err(|e| e.to_string())?;
+    if !enabled { conn.execute("DELETE FROM session_fts", []).map_err(|e| e.to_string())?; }
+    Ok(())
+}
+
+pub fn clear_transcript_index(state: &DbState) -> Result<(), String> {
+    state.0.lock().map_err(|e| e.to_string())?.execute("DELETE FROM session_fts", []).map(|_| ()).map_err(|e| e.to_string())
+}
+
+pub(crate) fn get_app_preference(state: &DbState, key: &str) -> Option<String> {
+    state.0.lock().ok()?.query_row(
+        "SELECT value FROM app_preferences WHERE key = ?1",
+        [key],
+        |row| row.get(0),
+    ).ok()
+}
+
+pub(crate) fn set_app_preference(state: &DbState, key: &str, value: &str) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO app_preferences(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [key, value],
+    ).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1324,7 +1375,7 @@ mod tests {
         let version: i32 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 21);
+        assert_eq!(version, 22);
         let mtime: i64 = conn
             .query_row(
                 "SELECT mtime FROM session_stats WHERE session_id = 's1'",

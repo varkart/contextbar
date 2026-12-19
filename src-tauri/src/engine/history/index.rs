@@ -1,5 +1,8 @@
 use super::types::{HistoryStats, SessionEntry};
+use crate::engine::sessions::{file_mtime_ms, is_recently_modified, rfc3339_to_ms};
 use serde::Deserialize;
+use serde_json::Value;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 #[derive(Deserialize)]
@@ -79,23 +82,54 @@ pub fn project_name(project: &str) -> String {
         .to_string()
 }
 
-fn is_file_live(path: &Path) -> bool {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    path.metadata()
-        .and_then(|m| m.modified())
-        .and_then(|mtime| {
-            mtime
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(std::io::Error::other)
-        })
-        // 5 min window: a session is "live" while its file keeps changing.
-        // Claude pauses between turns (user reading/typing), so a tight 60s
-        // threshold flagged genuinely open sessions as finished.
-        .map(|mtime| now.saturating_sub(mtime.as_secs()) < 300)
-        .unwrap_or(false)
+fn tail_unanswered_question_at(path: &Path) -> Option<u64> {
+    // Limit work during polling. A large final event, an incomplete write,
+    // or an unreadable transcript leaves the answer unknown.
+    const TAIL_BYTES: u64 = 64 * 1024;
+    let mut file = std::fs::File::open(path).ok()?;
+    let start = file.metadata().ok()?.len().saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut tail = Vec::new();
+    file.take(TAIL_BYTES).read_to_end(&mut tail).ok()?;
+    let tail = if start == 0 {
+        tail.as_slice()
+    } else {
+        &tail[tail.iter().position(|&byte| byte == b'\n')? + 1..]
+    };
+    if !tail.ends_with(b"\n") {
+        return None;
+    }
+    for line in std::str::from_utf8(tail).ok()?.lines().rev() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let entry: Value = serde_json::from_str(line).ok()?;
+        if entry.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        match entry.get("type").and_then(Value::as_str) {
+            Some("user" | "system" | "queue-operation") => return None,
+            Some("assistant") => {
+                let blocks = entry.pointer("/message/content")?.as_array()?;
+                let asks_question = blocks.iter().any(|block| {
+                    block.get("type").and_then(Value::as_str) == Some("tool_use")
+                        && block.get("name").and_then(Value::as_str) == Some("AskUserQuestion")
+                        && block.get("id").and_then(Value::as_str).is_some()
+                });
+                let timestamp = entry.get("timestamp")?;
+                return if asks_question {
+                    timestamp.as_u64().or_else(|| {
+                        let utc = timestamp.as_str()?.strip_suffix('Z')?;
+                        rfc3339_to_ms(utc)
+                    })
+                } else {
+                    None
+                };
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 pub fn list_sessions(
@@ -159,8 +193,22 @@ pub fn list_sessions(
             None => {
                 first_ts.insert(session_id.clone(), timestamp);
                 let project_name = project_name(&project);
-                let is_live = resolve_session_file(home, &project, &session_id)
-                    .is_some_and(|f| is_file_live(&f));
+                let transcript = resolve_session_file(home, &project, &session_id);
+                let is_live = transcript.as_deref().is_some_and(is_recently_modified);
+                let unanswered_question_at = transcript.as_deref().and_then(|path| {
+                    if !is_live {
+                        return None;
+                    }
+                    let modified_at = file_mtime_ms(path)?;
+                    let question_at = tail_unanswered_question_at(path)?;
+                    let age = std::time::UNIX_EPOCH
+                        .checked_add(std::time::Duration::from_millis(question_at))?
+                        .elapsed()
+                        .ok()?;
+                    // A concurrent append (e.g. an answer) invalidates the scan.
+                    (age.as_secs() < 300 && file_mtime_ms(path) == Some(modified_at))
+                        .then_some(question_at)
+                });
                 sessions.insert(
                     session_id.clone(),
                     SessionEntry {
@@ -174,6 +222,7 @@ pub fn list_sessions(
                         model: None,
                         duration_minutes: None,
                         is_live,
+                        unanswered_question_at,
                         error_count: 0,
                         prompt_count: 1,
                         title: None,
@@ -184,6 +233,11 @@ pub fn list_sessions(
     }
 
     for entry in sessions.values_mut() {
+        // User prompts also land in history.jsonl. A newer prompt invalidates
+        // the question even if its transcript entry has yet to be written.
+        if entry.unanswered_question_at.is_some_and(|asked_at| asked_at < entry.timestamp) {
+            entry.unanswered_question_at = None;
+        }
         if let Some(&first) = first_ts.get(&entry.session_id) {
             entry.duration_minutes =
                 crate::engine::sessions::session_duration_minutes(first, entry.timestamp);
@@ -292,7 +346,7 @@ pub fn get_history_stats(home: &Path) -> HistoryStats {
                 if live_session_id.is_none() {
                     if let Some(ref project) = h.project {
                         if resolve_session_file(home, project, &sid)
-                            .is_some_and(|f| is_file_live(&f))
+                            .is_some_and(|f| is_recently_modified(&f))
                         {
                             live_session_id = Some(sid);
                         }

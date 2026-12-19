@@ -138,6 +138,7 @@ export default function SessionDetail({ session }: SessionDetailProps) {
   const [copied, setCopied] = useState(false)
   const [copiedPath, setCopiedPath] = useState(false)
   const [copiedAll, setCopiedAll] = useState(false)
+  const [exported, setExported] = useState(false)
   const [resumeCmd, setResumeCmd] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const [findOpen, setFindOpen] = useState(false)
@@ -240,6 +241,17 @@ export default function SessionDetail({ session }: SessionDetailProps) {
   const turns = useMemo(() => buildTurns(detail?.messages ?? []), [detail])
   const copyAll = () =>
     navigator.clipboard.writeText(transcriptToText(turns)).then(() => flash(setCopiedAll), () => {})
+  const exportMarkdown = () => {
+    const markdown = `# ${session.title || session.display || 'Session'}\n\n- Agent: ${session.agent}\n- Project: ${session.project}\n- Session: ${session.sessionId}\n- Date: ${new Date(session.timestamp).toLocaleString()}\n\n${transcriptToText(turns)}`
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${(session.title || session.display || 'session').replace(/[^a-z0-9-_]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'session'}.md`
+    link.click()
+    URL.revokeObjectURL(url)
+    flash(setExported)
+  }
 
   const visible = useMemo(() => {
     const term = q.trim().toLowerCase()
@@ -436,14 +448,14 @@ export default function SessionDetail({ session }: SessionDetailProps) {
           reads as one action on this box, not a filter-bar chip. */}
       <div className="relative flex-1 min-h-0 flex flex-col m-2 mt-1.5">
         {!loading && !error && turns.length > 0 && (
-          <button
-            onClick={copyAll}
-            title="Copy the whole conversation as text"
-            aria-label="Copy the whole conversation as text"
-            className={`absolute -top-2.5 right-3 z-10 text-[10.5px] px-2 py-0.5 rounded-md border bg-[var(--c-bg)] transition-colors whitespace-nowrap ${copiedAll ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400' : 'border-[var(--c-border)] text-[var(--c-text-3)] hover:text-[var(--c-text-2)] hover:border-[var(--c-accent)]/40'}`}
-          >
-            {copiedAll ? '✓ Copied' : '⧉ Copy conversation'}
-          </button>
+          <div className="absolute -top-2.5 right-3 z-10 flex items-center gap-2 rounded-md border border-[var(--c-border)] bg-[var(--c-bg)] px-2 py-0.5 text-[10.5px] whitespace-nowrap">
+            <button type="button" onClick={exportMarkdown} title="Export the conversation as Markdown" className={`${exported ? 'text-emerald-400' : 'text-[var(--c-text-3)] hover:text-[var(--c-accent)]'}`}>
+              {exported ? '✓ Exported' : '↓ Export .md'}
+            </button>
+            <button type="button" onClick={copyAll} title="Copy the whole conversation as text" className={`${copiedAll ? 'text-emerald-400' : 'text-[var(--c-text-3)] hover:text-[var(--c-text-2)]'}`}>
+              {copiedAll ? '✓ Copied' : '⧉ Copy'}
+            </button>
+          </div>
         )}
         <div className="relative flex-1 min-h-0 flex flex-col border border-[var(--c-border)] rounded-lg overflow-hidden">
           <div ref={scrollRef} onScroll={syncPromptPos} className="relative flex-1 overflow-y-auto">

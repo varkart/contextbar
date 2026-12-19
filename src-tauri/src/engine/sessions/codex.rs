@@ -290,6 +290,7 @@ impl SessionSource for CodexSource {
                 model: s.model,
                 duration_minutes,
                 is_live: is_recently_modified(&path),
+                unanswered_question_at: None,
                 error_count: s.error_count,
                 prompt_count: s.prompt_count,
                 title: None,

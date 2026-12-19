@@ -151,6 +151,7 @@ fn list_from_root(root: &std::path::Path, limit: usize) -> Vec<SessionEntry> {
                 model: None,
                 duration_minutes,
                 is_live,
+                unanswered_question_at: None,
                 error_count: 0,
                 prompt_count,
                 title: (!meta.title.trim().is_empty()).then_some(meta.title),

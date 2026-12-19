@@ -60,6 +60,58 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
   )
 }
 
+function LocalMcpSettings() {
+  const [command, setCommand] = useState<string | null>(null)
+  const [sessions, setSessions] = useState(false)
+  const [status, setStatus] = useState('')
+  const configuration = command ? JSON.stringify({
+    command,
+    args: ['--mcp-stdio', '--shared-notes', ...(sessions ? ['--indexed-sessions'] : [])],
+  }, null, 2) : null
+
+  async function loadCommand() {
+    setStatus('')
+    try {
+      setCommand(await invoke<string>('get_local_mcp_executable'))
+    } catch {
+      setStatus('Could not locate the Context Bar executable.')
+    }
+  }
+
+  async function copyConfiguration() {
+    if (!configuration) return
+    try {
+      await navigator.clipboard.writeText(configuration)
+      setStatus('Configuration copied.')
+    } catch {
+      setStatus('Could not copy. Select the configuration to copy it manually.')
+    }
+  }
+
+  return (
+    <div className="rounded-lg border border-[var(--c-border)] px-3 py-2.5 space-y-2">
+      <p className="text-[12px] text-[var(--c-text-2)]">
+        Add this local stdio server to a trusted agent’s MCP configuration. It can search notes shared globally with agents.
+      </p>
+      {configuration ? <>
+        <label className="flex items-center gap-2 text-[12px] text-[var(--c-text-2)]">
+          <input type="checkbox" checked={sessions} onChange={e => { setSessions(e.target.checked); setStatus('') }} />
+          Allow searching excerpts from all indexed sessions
+        </label>
+        <pre className="select-text break-all whitespace-pre-wrap rounded bg-[var(--c-surface-2)] p-2 text-[11px]">{configuration}</pre>
+        <button type="button" onClick={() => void copyConfiguration()} className="text-[12px] underline underline-offset-2">
+          Copy MCP configuration
+        </button>
+      </> : (
+        <button type="button" onClick={() => void loadCommand()} className="text-[12px] underline underline-offset-2">
+          Show MCP configuration
+        </button>
+      )}
+      {status && <p role="status" className="text-[11px] text-[var(--c-text-2)]">{status}</p>}
+    </div>
+  )
+}
+
 function SunIcon() {
   return (
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
@@ -429,6 +481,8 @@ export default function Settings({ updateInfo, checkingUpdate, onCheckUpdateNow,
   const [installing, setInstalling] = useState(false)
   const [installError, setInstallError] = useState<string | null>(null)
   const [terminal, setTerminal] = useState('Terminal')
+  const [transcriptIndexing, setTranscriptIndexing] = useState(true)
+  const [indexActionError, setIndexActionError] = useState<string | null>(null)
   const [terminals, setTerminals] = useState<string[]>(['Terminal'])
   const [justCheckedUpdate, setJustCheckedUpdate] = useState(false)
   const wasCheckingUpdate = useRef(false)
@@ -455,6 +509,7 @@ export default function Settings({ updateInfo, checkingUpdate, onCheckUpdateNow,
         .then(t => { if (Array.isArray(t) && t.length) setTerminals(t) })
         .catch(() => {}),
       invoke<boolean>('check_accessibility').then(setAccessibilityGranted).catch(() => setAccessibilityGranted(true)),
+      invoke<boolean>('get_transcript_indexing').then(setTranscriptIndexing).catch(() => {}),
     ]).finally(() => {
       setAutostartLoading(false)
       setShortcutLoading(false)
@@ -555,6 +610,32 @@ export default function Settings({ updateInfo, checkingUpdate, onCheckUpdateNow,
 
         <SectionLabel>Source control</SectionLabel>
         <GitHostsSection />
+
+        <SectionLabel>Privacy & local data</SectionLabel>
+        <div className="rounded-lg border border-[var(--c-border)] bg-[var(--c-surface-1)] px-3 py-2.5 space-y-2">
+          <p className="text-[12px] text-[var(--c-text-2)] leading-relaxed">
+            Context Bar reads local agent configuration and session files. Session search data and app metadata are stored in the local Context Bar database under Application Support; Notes & Todos are stored in <code className="font-mono text-[11px]">~/.context-bar/kb</code>.
+          </p>
+          <p className="text-[11px] text-[var(--c-text-3)]">Analytics event collection is disabled in this build.</p>
+          <SettingRow label="Index session transcripts" description="Enables full-text search across local session history">
+            <Toggle checked={transcriptIndexing} label="Index session transcripts" onChange={async enabled => {
+              const previous = transcriptIndexing
+              setTranscriptIndexing(enabled); setIndexActionError(null)
+              try { await invoke('set_transcript_indexing', { enabled }) }
+              catch (e) { setTranscriptIndexing(previous); setIndexActionError(String(e)) }
+            }} />
+          </SettingRow>
+          <button type="button" onClick={async () => {
+            setIndexActionError(null)
+            try { await invoke('clear_transcript_index') }
+            catch (e) { setIndexActionError(String(e)) }
+          }} className="text-[12px] text-[var(--c-text-2)] underline underline-offset-2">Clear local transcript search index</button>
+          <p className="text-[11px] text-[var(--c-text-3)]">Clearing removes only Context Bar’s local search index. Original session files stay untouched; searches will rebuild it while indexing is enabled.</p>
+          {indexActionError && <p className="text-[11px] text-rose-400" role="alert">Could not update transcript index: {indexActionError}</p>}
+        </div>
+
+        <SectionLabel>Local MCP</SectionLabel>
+        <LocalMcpSettings />
 
         {(onOpenLogs || onOpenDoctor) && (
           <>

@@ -19,6 +19,10 @@ pub struct SessionEntry {
     pub model: Option<String>,
     pub duration_minutes: Option<u64>,
     pub is_live: bool,
+    /// Timestamp of a recent explicit unanswered question in the transcript.
+    /// Absent when evidence is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unanswered_question_at: Option<u64>,
     pub error_count: u32,
     /// Number of prompts submitted in this session (lines in history.jsonl).
     pub prompt_count: u32,

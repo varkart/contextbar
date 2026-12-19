@@ -1,11 +1,14 @@
 import { useState, useEffect, useMemo, useRef, useCallback, Fragment } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import type { RepoWorktrees, WorktreeInfo, BranchInfo, RemoteBranchInfo, SessionEntry, SessionInsights, RepoMeta, PullRequestInfo } from '../types'
+import type { RepoWorktrees, WorktreeInfo, WorktreeReview, BranchInfo, RemoteBranchInfo, SessionEntry, SessionInsights, RepoMeta, PullRequestInfo } from '../types'
 import { formatTokens } from '../components/history/SessionStats'
 import { Tile, TileRow } from './InsightTiles'
 import { HBar, RefreshButton, shortModel, SkeletonCards } from './InsightWidgets'
 import AgentBadge from '../components/history/AgentBadge'
 import RepoAgentConfigView from '../components/RepoAgentConfigView'
+import CreateWorktreeForm from './CreateWorktreeForm'
+import MergeWorktreeForm from './MergeWorktreeForm'
+import RepoSetupCheck from './RepoSetupCheck'
 import SearchInput from '../components/SearchInput'
 import { getCustomGitHosts } from '../gitHosts'
 
@@ -45,6 +48,20 @@ function worktreeName(wt: WorktreeInfo): string {
   if (wt.isPrimary) return wt.branch ?? (wt.isDetached ? 'detached HEAD' : '?')
   const last = wt.path.replace(/\/+$/, '').split('/').pop()
   return last && last.length > 0 ? last : wt.path
+}
+
+function committedDiffLabel(stat: WorktreeInfo['diffStat']): string {
+  if (!stat) return 'Committed diff unavailable'
+  if (stat.filesChanged === 0) return 'No committed changes'
+  const { filesChanged, insertions, deletions } = stat
+  return `${filesChanged} ${filesChanged === 1 ? 'file' : 'files'} · +${insertions} −${deletions} committed`
+}
+
+function ReviewBlock({ title, content }: { title: string; content: string }) {
+  return <section className="rounded-lg border border-[var(--c-border)] overflow-hidden">
+    <h4 className="text-[12px] font-semibold px-3 py-2 bg-[var(--c-surface-2)]">{title}</h4>
+    {content ? <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words p-3 text-[11px] leading-relaxed font-mono text-[var(--c-text-2)]">{content}</pre> : <p className="px-3 py-2 text-[12px] text-[var(--c-text-3)]">No changes.</p>}
+  </section>
 }
 
 function relativeTime(tsSec?: number): string {
@@ -181,6 +198,8 @@ export default function WorktreesSection({ repos, loading, sessions, onRemoved, 
   const [search, setSearch] = useState('')
   const [expanded, setExpanded] = useState<string | null>(null)
   const itemRefs = useRef<Record<string, HTMLDivElement | null>>({})
+  const createdPath = useRef<string | null>(null)
+  const handledFocusPath = useRef<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const [removing, setRemoving] = useState(false)
   const [removeError, setRemoveError] = useState<string | null>(null)
@@ -199,6 +218,16 @@ export default function WorktreesSection({ repos, loading, sessions, onRemoved, 
     setDeletedBranchKeys(s => (s.size ? new Set() : s))
   }, [repos])
   const [copied, setCopied] = useState<string | null>(null)
+  const [review, setReview] = useState<{ path: string; data?: WorktreeReview; loading?: boolean; error?: string } | null>(null)
+  const loadReview = async (path: string) => {
+    setReview({ path, loading: true })
+    try {
+      const data = await invoke<WorktreeReview>('review_worktree', { worktreePath: path })
+      setReview({ path, data })
+    } catch (e) {
+      setReview({ path, error: String(e) })
+    }
+  }
   // Per-repo usage insights, fetched lazily on first toggle. 'loading' while in flight.
   const [repoInsights, setRepoInsights] = useState<Record<string, SessionInsights | 'loading'>>({})
   const [insightsOpen, setInsightsOpen] = useState<Record<string, boolean>>({})
@@ -249,9 +278,14 @@ export default function WorktreesSection({ repos, loading, sessions, onRemoved, 
   // Deep-link entry point: expand the owning repo and this worktree, clear
   // any filter/search that could hide it, then scroll it into view once rendered.
   useEffect(() => {
-    if (!focusPath) return
+    if (!focusPath) {
+      handledFocusPath.current = null
+      return
+    }
+    if (handledFocusPath.current === focusPath) return
     const owner = repos.find(r => r.worktrees.some(w => w.path === focusPath))
     if (!owner) return
+    handledFocusPath.current = focusPath
     setFilter('all')
     setSearch('')
     setRepoOpen(prev => ({ ...prev, [owner.repoPath]: true }))
@@ -274,6 +308,30 @@ export default function WorktreesSection({ repos, loading, sessions, onRemoved, 
     })
 
   const displayName = (repo: RepoWorktrees) => repoNames[repo.repoPath] ?? repo.repoName
+
+  const showCreatedWorktree = (repo: RepoWorktrees, path: string) => {
+    createdPath.current = path
+    setFilter('all')
+    setSearch('')
+    setRepoOpen(prev => ({ ...prev, [repo.repoPath]: true }))
+    setFoldedSections(prev => {
+      const next = new Set(prev)
+      next.delete(`${repo.repoPath}:worktrees`)
+      return next
+    })
+    setExpanded(path)
+    showToast('success', `Worktree created at ${path}`)
+    void onRefresh()
+  }
+
+  useEffect(() => {
+    const path = createdPath.current
+    const card = path && itemRefs.current[path]
+    if (card) {
+      createdPath.current = null
+      card.scrollIntoView({ block: 'nearest' })
+    }
+  }, [repos])
 
   const saveRename = (repo: RepoWorktrees) => {
     const clean = renameDraft.trim()
@@ -824,6 +882,9 @@ export default function WorktreesSection({ repos, loading, sessions, onRemoved, 
                           {relativeTime(wt.lastCommitTs)}
                           {linked.length > 0 && <> · {linked.length} session{linked.length > 1 ? 's' : ''}</>}
                         </div>
+                        <div className="text-[12px] text-[var(--c-text-2)] mt-0.5 ml-4">
+                          {committedDiffLabel(wt.diffStat)}
+                        </div>
                         <div className="text-[12px] font-mono text-[var(--c-text-3)]/70 mt-0.5 ml-4 truncate" title={wt.path}>
                           {wt.path}
                         </div>
@@ -846,6 +907,7 @@ export default function WorktreesSection({ repos, loading, sessions, onRemoved, 
                           <DetailCell k="Last active" v={relativeTime(wt.lastCommitTs)} />
                           <DetailCell k="Ahead / behind" v={`↑${wt.ahead} ↓${wt.behind}`} />
                           <DetailCell k="Status" v={wt.isPrimary ? 'primary checkout' : wt.isMerged ? 'merged' : st} />
+                          {wt.diffStat && <DetailCell k="Committed diff base" v={`Common ancestor with ${wt.diffStat.baseRef}`} />}
                         </div>
                         {wt.lastCommitSubject && (
                           <p className="text-[13px] font-mono text-[var(--c-text-3)] mb-3 truncate" title={wt.lastCommitSubject}>
@@ -859,6 +921,7 @@ export default function WorktreesSection({ repos, loading, sessions, onRemoved, 
                           <NotesEditor path={`wt:${wt.path}`} notes={pathNotes[`wt:${wt.path}`] ?? null} variant="branch" onSaved={saveNote(`wt:${wt.path}`)} />
                         </div>
                         <div className="flex gap-2 mb-3">
+                          <button onClick={() => review?.path === wt.path ? setReview(null) : void loadReview(wt.path)} className="text-[13px] px-3 py-1.5 rounded-md border border-[var(--c-border)] text-[var(--c-text-2)] hover:border-[var(--c-accent)]/50">{review?.path === wt.path ? 'Hide review' : 'Review changes'}</button>
                           <button
                             onClick={() => handleResume(wt)}
                             title="Resume in Terminal"
@@ -908,6 +971,31 @@ export default function WorktreesSection({ repos, loading, sessions, onRemoved, 
                             </>
                           )}
                         </div>
+                        {review?.path === wt.path && <div className="space-y-3 mb-4" aria-live="polite">
+                          {review.loading && <p className="text-[13px] text-[var(--c-text-3)]">Loading read-only diff…</p>}
+                          {review.error && <p className="text-[13px] text-rose-400" role="alert">Could not load review: {review.error}</p>}
+                          {review.data && <>
+                            <ReviewBlock title={`Committed changes${review.data.baseRef ? ` · common base ${review.data.baseRef}` : ' · base unavailable'}`} content={review.data.committedDiff} />
+                            <ReviewBlock title="Tracked working changes" content={review.data.workingDiff} />
+                            <div className="rounded-lg border border-[var(--c-border)] p-3">
+                              <h4 className="text-[12px] font-semibold mb-2">Untracked files</h4>
+                              {review.data.untrackedFiles.length ? <ul className="font-mono text-[11px] text-[var(--c-text-2)] space-y-1">{review.data.untrackedFiles.map(file => <li key={file} className="break-all">{file}</li>)}</ul> : <p className="text-[12px] text-[var(--c-text-3)]">No untracked files.</p>}
+                            </div>
+                          </>}
+                        </div>}
+                        <RepoSetupCheck key={wt.path} path={wt.path} />
+                        {!wt.isPrimary && wt.branch && wt.branch !== repo.baseBranch && (
+                          <MergeWorktreeForm
+                            key={`merge:${wt.path}:${wt.branch}:${repo.baseBranch}`}
+                            repoPath={repo.repoPath}
+                            worktreePath={wt.path}
+                            sourceBranch={wt.branch}
+                            targetBranch={repo.baseBranch}
+                            eligible={!wt.isMerged && !wt.isDirty && repo.worktrees.some(primary =>
+                              primary.isPrimary && primary.branch === repo.baseBranch && !primary.isDirty)}
+                            onFinished={() => { void onRefresh() }}
+                          />
+                        )}
                         {removeError && confirmDelete === wt.path && (
                           <p className="text-[13px] text-rose-400 bg-rose-500/10 rounded-lg px-3 py-2 mb-3">{removeError}</p>
                         )}
@@ -939,6 +1027,8 @@ export default function WorktreesSection({ repos, loading, sessions, onRemoved, 
             )}
             </>
             ) })()}
+
+            <CreateWorktreeForm repo={repo} onCreated={path => showCreatedWorktree(repo, path)} />
 
             {bareItems.length > 0 && (() => {
             const brKey = `${repo.repoPath}:branches`

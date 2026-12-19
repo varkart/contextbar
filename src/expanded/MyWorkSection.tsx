@@ -10,6 +10,7 @@ import {
   AgentStackedBars, RankedAgentBars, DailyBars, HBar,
 } from './InsightWidgets'
 import AgentBadge from '../components/history/AgentBadge'
+import SearchInput from '../components/SearchInput'
 import { formatTokens } from '../components/history/SessionStats'
 import { agentColor } from '../constants/agentColors'
 import { usePaletteIndex } from '../constants/agentColorPalettes'
@@ -28,6 +29,7 @@ const COLLAPSED_ATTENTION_COUNT = 5
 const MAX_ADVANCED_DAYS = 90
 
 type Tab = 'today' | 'yesterday' | 'week' | 'month' | 'prevMonth' | 'last3' | 'advanced'
+type WorkFilter = 'all' | 'live' | 'attention' | 'idle'
 const TABS: { id: Tab; label: string }[] = [
   { id: 'today', label: 'Today' },
   { id: 'yesterday', label: 'Yesterday' },
@@ -322,6 +324,8 @@ export default function MyWorkSection({ sessions, repos, repoScanEnabled, onEnab
   const [commitsRepoFilter, setCommitsRepoFilter] = useState('all')
   const [concurrencyAgentFilter, setConcurrencyAgentFilter] = useState('all')
   const [ctxAgentFilter, setCtxAgentFilter] = useState('all')
+  const [workSearch, setWorkSearch] = useState('')
+  const [workFilter, setWorkFilter] = useState<WorkFilter>('all')
   const [hoursDayScope, setHoursDayScope] = useState<'all' | 'weekdays' | 'weekends'>('all')
   const [projectsExpanded, setProjectsExpanded] = useState(false)
   const [attentionExpanded, setAttentionExpanded] = useState(false)
@@ -692,7 +696,14 @@ export default function MyWorkSection({ sessions, repos, repoScanEnabled, onEnab
     return { streak, topWeekday, sessions: stats.sessions, topAgent: perAgentTotals[0]?.[0] ?? null }
   }, [sessionCountsByDay, effectiveEnd, stats.sessions, perAgentTotals])
 
-  // Needs attention — derived from the worktree scan; omitted entirely when empty.
+  const unansweredQuestions = useMemo(() => sessions
+    .flatMap(session => session.unansweredQuestionAt === undefined
+      ? []
+      : [{ session, askedAt: session.unansweredQuestionAt }])
+    .sort((a, b) => b.askedAt - a.askedAt),
+  [sessions])
+
+  // Git attention is independent of an agent's request for input.
   const attention = useMemo(() => {
     const items: {
       key: string
@@ -743,13 +754,19 @@ export default function MyWorkSection({ sessions, repos, repoScanEnabled, onEnab
     return items
   }, [repos])
 
-  // Every project touched in the selected window, most-recent first — not
-  // just ones with a session file that changed in the last 5 minutes
-  // ("live"). That stricter definition made this tile show only 1 project
-  // for someone genuinely working across several, since "live" drops the
-  // instant you stop typing. The green dot still flags sessions that are
-  // live right now; it's no longer a filter.
-  const orderedProjects = projects
+  // By default, show every project touched in the selected window, most recent first.
+  // The Live filter narrows this to projects with a live session in that window.
+  const orderedProjects = useMemo(() => projects.filter(p => {
+    const q = workSearch.trim().toLowerCase()
+    const live = p.sessions.some(s => s.isLive)
+    const needsAttention = attention.some(a => a.path === p.project)
+      || unansweredQuestions.some(a => a.session.project === p.project)
+    if (q && !`${p.name} ${p.project} ${p.sessions.map(s => s.title ?? '').join(' ')}`.toLowerCase().includes(q)) return false
+    if (workFilter === 'live' && !live) return false
+    if (workFilter === 'attention' && !needsAttention) return false
+    if (workFilter === 'idle' && (live || needsAttention)) return false
+    return true
+  }), [projects, workSearch, workFilter, attention, unansweredQuestions])
 
   const branchFor = (project: string): string | null => {
     for (const repo of repos) {
@@ -861,6 +878,33 @@ export default function MyWorkSection({ sessions, repos, repoScanEnabled, onEnab
 
         {!loading && sessions.length > 0 && (
           <>
+            {unansweredQuestions.length > 0 && (
+              <section aria-label="Needs you" className="rounded-xl border border-amber-500/30 p-3 mb-3">
+                <h2 className="text-[12px] font-semibold text-amber-400 mb-1">Needs you</h2>
+                <p className="text-[12px] text-[var(--c-text-2)] mb-2">
+                  Recent questions with no reply recorded in the transcript.
+                </p>
+                <ul className="space-y-1.5">
+                  {unansweredQuestions.map(({ session, askedAt }) => (
+                    <li key={`${session.agent}:${session.sessionId}`}>
+                      <button
+                        type="button"
+                        onClick={() => onOpenSession(session)}
+                        className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 text-left rounded-md bg-[var(--c-surface-2)] hover:bg-[var(--c-surface-2)]/80 focus-visible:outline-2 focus-visible:outline-[var(--c-accent)] px-2.5 py-1.5"
+                      >
+                        <AgentBadge agent={session.agent} />
+                        <span className="min-w-0 flex-1 truncate text-[12px]">
+                          {session.projectName && `${session.projectName} · `}{session.title || session.display}
+                        </span>
+                        <time className="shrink-0 text-[11px] text-[var(--c-text-2)]" dateTime={new Date(askedAt).toISOString()}>
+                          Asked {relativeTime(askedAt)}
+                        </time>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
             {!repoScanEnabled && (
               <div className="rounded-xl border border-[var(--c-border)] p-3 mb-3 flex items-center justify-between gap-3">
                 <div>
@@ -887,7 +931,7 @@ export default function MyWorkSection({ sessions, repos, repoScanEnabled, onEnab
                 already applied to the Activity calendar hover text. */}
             {attention.length > 0 && (
               <div className="rounded-xl border p-3 mb-3" style={{ borderColor: 'color-mix(in srgb, #f59e0b 30%, transparent)' }}>
-                <p className="text-[12px] font-bold text-amber-400 mb-2">⚠ Attention ({attention.length})</p>
+                <p className="text-[12px] font-bold text-amber-400 mb-2">Repo attention ({attention.length})</p>
                 {!attentionExpanded ? (
                   <div className="flex gap-2 flex-wrap">
                     {attention.slice(0, COLLAPSED_ATTENTION_COUNT).map(a => (
@@ -938,11 +982,17 @@ export default function MyWorkSection({ sessions, repos, repoScanEnabled, onEnab
                 match the guessed cutoff), so a narrow window doesn't push
                 the rest of the page down under extra rows; "Show all"
                 reveals the rest on demand. */}
-            {orderedProjects.length > 0 && (
+            {projects.length > 0 && (
               <div className="rounded-xl border border-[var(--c-border)] p-3 mb-4">
+                <div className="flex flex-wrap items-center gap-2 mb-2.5">
                 <p className="text-[12px] font-semibold mb-2.5">
                   Active projects{orderedProjects.length > 12 ? ` · showing 12 of ${orderedProjects.length}` : ''}
                 </p>
+                <div className="flex-1 min-w-[180px]"><SearchInput value={workSearch} onChange={setWorkSearch} placeholder="Search projects and session titles…" accentColor="indigo" /></div>
+                <select aria-label="Filter projects by status" value={workFilter} onChange={e => setWorkFilter(e.target.value as WorkFilter)} className="text-[11px] rounded-md border border-[var(--c-border)] bg-[var(--c-surface-2)] text-[var(--c-text-2)] px-2 py-1">
+                  <option value="all">All status</option><option value="live">Live</option><option value="attention">Needs attention</option><option value="idle">No live or attention</option>
+                </select>
+                </div>
                 <div
                   className="grid gap-3"
                   // auto-fit (not auto-fill): empty tracks collapse instead of
@@ -1015,6 +1065,7 @@ export default function MyWorkSection({ sessions, repos, repoScanEnabled, onEnab
                     )
                   })}
                 </div>
+                {orderedProjects.length === 0 && <p className="text-[12px] text-[var(--c-text-3)] text-center py-3">No projects match. Clear the search or choose another status.</p>}
                 {orderedProjects.length > COLLAPSED_PROJECT_COUNT && (
                   <div className="flex justify-center mt-2.5">
                     <button

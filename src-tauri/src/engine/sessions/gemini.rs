@@ -276,6 +276,7 @@ fn list_from_tmp(tmp: &Path) -> Vec<SessionEntry> {
                             model: None,
                             duration_minutes: None,
                             is_live: false,
+                            unanswered_question_at: None,
                             error_count: 0,
                             prompt_count: 1,
                             title: None,

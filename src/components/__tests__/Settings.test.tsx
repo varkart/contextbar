@@ -183,7 +183,8 @@ describe('Settings — vibrancy toggle', () => {
     render(<Settings {...defaultProps} />)
     await waitFor(() => {
       const switches = screen.getAllByRole('switch')
-      expect(switches).toHaveLength(2)
+      // Privacy settings now add transcript indexing before the vibrancy control.
+      expect(switches).toHaveLength(3)
       expect(switches[1]).not.toBeDisabled()
     })
 

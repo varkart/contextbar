@@ -15,6 +15,7 @@ export default function SkillRow({ skill, query = '', onSelect }: SkillRowProps)
     >
       <span className="w-[3px] h-[3px] rounded-full bg-indigo-400/60 flex-shrink-0" aria-hidden="true" />
       <Highlight text={skill.name} query={query} className="text-[14px] font-mono text-[var(--c-text-2)] truncate leading-5" />
+      {skill.sourceId === "codex_plugin_cache" && <span className="text-[10px] text-[var(--c-text-3)]">Plugin</span>}
       <span className="flex-1" />
       {onSelect && (
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"

@@ -63,7 +63,9 @@ jobs:
         run: npm ci
 
       - name: Build universal app
-        run: npm run tauri build -- --target universal-apple-darwin
+        # The workflow creates its own release DMG below. Build only the app
+        # bundle here so Tauri does not invoke its separate create-dmg wrapper.
+        run: npm run tauri build -- --target universal-apple-darwin --bundles app
         env:
           VITE_PUBLIC_POSTHOG_PROJECT_TOKEN: ${{ secrets.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN }}
           VITE_PUBLIC_POSTHOG_HOST: ${{ secrets.VITE_PUBLIC_POSTHOG_HOST }}
