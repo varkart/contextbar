@@ -32,7 +32,9 @@ fn serve(mut input: impl BufRead, mut output: impl Write, scopes: &Scopes) -> io
     let mut initialized = false;
     loop {
         message.clear();
-        let bytes = Read::by_ref(&mut input).take(MAX_MESSAGE + 1).read_until(b'\n', &mut message)?;
+        let bytes = Read::by_ref(&mut input)
+            .take(MAX_MESSAGE + 1)
+            .read_until(b'\n', &mut message)?;
         if bytes == 0 {
             return Ok(());
         }
@@ -70,7 +72,10 @@ fn dispatch(request: &Value, scopes: &Scopes, initialized: &mut bool) -> Option<
     }
     let result = match method? {
         "initialize" if !*initialized => {
-            let Some(requested_version) = request.pointer("/params/protocolVersion").and_then(Value::as_str) else {
+            let Some(requested_version) = request
+                .pointer("/params/protocolVersion")
+                .and_then(Value::as_str)
+            else {
                 return Some(error(id, -32602, "A protocol version is required."));
             };
             let version = match requested_version {
@@ -119,7 +124,10 @@ fn list_tools(scopes: &Scopes) -> Vec<Value> {
         })
     };
     if scopes.sessions {
-        tools.push(tool("search_sessions", "Find matching excerpts in locally indexed session transcripts."));
+        tools.push(tool(
+            "search_sessions",
+            "Find matching excerpts in locally indexed session transcripts.",
+        ));
     }
     if scopes.notes {
         tools.push(tool("search_notes", "Find notes shared globally with agents. Private notes and notes scoped to repos or agents are excluded."));
@@ -129,16 +137,23 @@ fn list_tools(scopes: &Scopes) -> Vec<Value> {
 
 fn call_tool(params: &Value, scopes: &Scopes) -> Result<Value, &'static str> {
     let name = params["name"].as_str().ok_or("A tool name is required.")?;
-    let args = params["arguments"].as_object().ok_or("Provide search arguments.")?;
+    let args = params["arguments"]
+        .as_object()
+        .ok_or("Provide search arguments.")?;
     if args.keys().any(|key| key != "query" && key != "limit") {
         return Err("Supported arguments are query and limit.");
     }
-    let query = args.get("query").and_then(Value::as_str).map(str::trim)
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
         .filter(|query| !query.is_empty() && query.chars().count() <= 256)
         .ok_or("Enter a search query of up to 256 characters.")?;
     let limit = match args.get("limit") {
         None => 8,
-        Some(value) => value.as_u64().filter(|limit| (1..=20).contains(limit))
+        Some(value) => value
+            .as_u64()
+            .filter(|limit| (1..=20).contains(limit))
             .ok_or("Use a limit between 1 and 20.")? as usize,
     };
     let results = match name {
@@ -148,21 +163,29 @@ fn call_tool(params: &Value, scopes: &Scopes) -> Result<Value, &'static str> {
             if !crate::db::transcript_indexing_enabled(&db) {
                 return Err("Transcript indexing is disabled in Context Bar Settings.");
             }
-            crate::db::search_transcripts(&db, query, limit).into_iter().map(|hit| json!({
-                "sessionId": clip(&hit.session_id, 128),
-                "agent": clip(&hit.agent, 64),
-                "project": clip(&hit.project_name, 256),
-                "timestamp": hit.timestamp,
-                "excerpt": clip(&hit.snippet.replace(['\u{1}', '\u{2}'], ""), 600)
-            })).collect::<Vec<_>>()
+            crate::db::search_transcripts(&db, query, limit)
+                .into_iter()
+                .map(|hit| {
+                    json!({
+                        "sessionId": clip(&hit.session_id, 128),
+                        "agent": clip(&hit.agent, 64),
+                        "project": clip(&hit.project_name, 256),
+                        "timestamp": hit.timestamp,
+                        "excerpt": clip(&hit.snippet.replace(['\u{1}', '\u{2}'], ""), 600)
+                    })
+                })
+                .collect::<Vec<_>>()
         }
-        "search_notes" if scopes.notes => {
-            crate::kb::search_shared_global_notes(query, limit).into_iter().map(|note| json!({
-                "id": clip(&note.id, 128),
-                "title": clip(&note.title, 200),
-                "excerpt": clip(&note.body, 600)
-            })).collect::<Vec<_>>()
-        }
+        "search_notes" if scopes.notes => crate::kb::search_shared_global_notes(query, limit)
+            .into_iter()
+            .map(|note| {
+                json!({
+                    "id": clip(&note.id, 128),
+                    "title": clip(&note.title, 200),
+                    "excerpt": clip(&note.body, 600)
+                })
+            })
+            .collect::<Vec<_>>(),
         _ => return Err("Unknown tool or this source is disabled for this MCP connection."),
     };
     Ok(json!({"matches": results}))

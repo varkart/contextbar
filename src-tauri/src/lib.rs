@@ -4,12 +4,12 @@ pub(crate) mod capabilities;
 pub(crate) mod db;
 pub(crate) mod detectors;
 pub(crate) mod doctor;
-mod repo_setup;
 pub(crate) mod engine;
 pub(crate) mod error;
 pub(crate) mod installer;
 pub(crate) mod kb;
 mod local_mcp;
+mod repo_setup;
 pub use local_mcp::run as run_mcp;
 mod mcp_client;
 pub(crate) mod models;
@@ -803,13 +803,19 @@ fn search_transcripts(
 }
 
 #[tauri::command]
-fn get_transcript_indexing(db: tauri::State<'_, db::DbState>) -> bool { db::transcript_indexing_enabled(&db) }
+fn get_transcript_indexing(db: tauri::State<'_, db::DbState>) -> bool {
+    db::transcript_indexing_enabled(&db)
+}
 
 #[tauri::command]
-fn set_transcript_indexing(db: tauri::State<'_, db::DbState>, enabled: bool) -> Result<(), String> { db::set_transcript_indexing(&db, enabled) }
+fn set_transcript_indexing(db: tauri::State<'_, db::DbState>, enabled: bool) -> Result<(), String> {
+    db::set_transcript_indexing(&db, enabled)
+}
 
 #[tauri::command]
-fn clear_transcript_index(db: tauri::State<'_, db::DbState>) -> Result<(), String> { db::clear_transcript_index(&db) }
+fn clear_transcript_index(db: tauri::State<'_, db::DbState>) -> Result<(), String> {
+    db::clear_transcript_index(&db)
+}
 
 #[tauri::command]
 fn get_local_mcp_executable() -> Result<String, String> {
@@ -931,10 +937,13 @@ async fn check_repo_setup(worktree_path: String) -> Result<repo_setup::RepoSetup
 }
 
 #[tauri::command]
-async fn review_worktree(worktree_path: String) -> Result<engine::worktrees::WorktreeReview, String> {
+async fn review_worktree(
+    worktree_path: String,
+) -> Result<engine::worktrees::WorktreeReview, String> {
     let path = validate_tool_path(&worktree_path)?;
     tokio::task::spawn_blocking(move || engine::worktrees::review_worktree(&path))
-        .await.map_err(|e| e.to_string())?
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1211,7 +1220,8 @@ fn skill_dir_for(agent_id: &str) -> Result<SkillWriteTarget, String> {
                     flat_files: false,
                 });
             }
-            SkillSourceSpec::ExtensionDirSkills { .. } | SkillSourceSpec::CodexPluginCache { .. } => {
+            SkillSourceSpec::ExtensionDirSkills { .. }
+            | SkillSourceSpec::CodexPluginCache { .. } => {
                 // plugin dirs are read-only — try next source
             }
         }
@@ -1916,7 +1926,11 @@ fn set_skill_active(
                 .enumerate()
                 .find(|(idx, s)| s.id.as_deref().unwrap_or(&format!("source_{idx}")) == sid);
             if let Some((_, source)) = matched {
-                if matches!(&source.spec, SkillSourceSpec::ExtensionDirSkills { .. } | SkillSourceSpec::CodexPluginCache { .. }) {
+                if matches!(
+                    &source.spec,
+                    SkillSourceSpec::ExtensionDirSkills { .. }
+                        | SkillSourceSpec::CodexPluginCache { .. }
+                ) {
                     return Err(
                         "Plugin skills cannot be toggled individually — disable the plugin instead"
                             .to_string(),

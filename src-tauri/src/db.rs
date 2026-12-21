@@ -44,7 +44,8 @@ fn try_open() -> Result<DbState, AppError> {
 pub(crate) fn open_transcript_index_read_only() -> Result<DbState, AppError> {
     let path = dirs::data_dir()
         .ok_or_else(|| AppError::Other("cannot resolve data dir".into()))?
-        .join("contextbar").join("contextbar.db");
+        .join("contextbar")
+        .join("contextbar.db");
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     // The UI owns schema updates. Older databases need to be opened in
     // Context Bar before the index can be exposed to an MCP client.
@@ -579,7 +580,18 @@ pub fn set_repo_name(state: &DbState, repo_path: &str, name: Option<&str>) -> Re
 /// Replace the FTS row(s) for a session with fresh transcript text.
 pub fn index_transcript(state: &DbState, session_id: &str, agent: &str, content: &str) {
     let Ok(conn) = state.0.lock() else { return };
-    if conn.query_row("SELECT value FROM app_preferences WHERE key='transcript_indexing'", [], |r| r.get::<_, String>(0)).ok().as_deref() == Some("0") { return; }
+    if conn
+        .query_row(
+            "SELECT value FROM app_preferences WHERE key='transcript_indexing'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .as_deref()
+        == Some("0")
+    {
+        return;
+    }
     let _ = conn.execute(
         "DELETE FROM session_fts WHERE session_id = ?1",
         rusqlite::params![session_id],
@@ -637,7 +649,18 @@ pub fn search_transcripts(state: &DbState, query: &str, limit: usize) -> Vec<Tra
     let Ok(conn) = state.0.lock() else {
         return vec![];
     };
-    if conn.query_row("SELECT value FROM app_preferences WHERE key='transcript_indexing'", [], |r| r.get::<_, String>(0)).ok().as_deref() == Some("0") { return vec![]; }
+    if conn
+        .query_row(
+            "SELECT value FROM app_preferences WHERE key='transcript_indexing'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .as_deref()
+        == Some("0")
+    {
+        return vec![];
+    }
     let Ok(mut stmt) = conn.prepare(
         "SELECT f.session_id, f.agent,
                 snippet(session_fts, 0, char(1), char(2), '…', 16),
@@ -668,26 +691,53 @@ pub fn search_transcripts(state: &DbState, query: &str, limit: usize) -> Vec<Tra
 }
 
 pub fn transcript_indexing_enabled(state: &DbState) -> bool {
-    state.0.lock().ok().and_then(|conn| conn.query_row("SELECT value FROM app_preferences WHERE key='transcript_indexing'", [], |r| r.get::<_, String>(0)).ok()).as_deref() != Some("0")
+    state
+        .0
+        .lock()
+        .ok()
+        .and_then(|conn| {
+            conn.query_row(
+                "SELECT value FROM app_preferences WHERE key='transcript_indexing'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+        })
+        .as_deref()
+        != Some("0")
 }
 
 pub fn set_transcript_indexing(state: &DbState, enabled: bool) -> Result<(), String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
     conn.execute("INSERT INTO app_preferences(key,value) VALUES('transcript_indexing',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [if enabled {"1"} else {"0"}]).map_err(|e| e.to_string())?;
-    if !enabled { conn.execute("DELETE FROM session_fts", []).map_err(|e| e.to_string())?; }
+    if !enabled {
+        conn.execute("DELETE FROM session_fts", [])
+            .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
 pub fn clear_transcript_index(state: &DbState) -> Result<(), String> {
-    state.0.lock().map_err(|e| e.to_string())?.execute("DELETE FROM session_fts", []).map(|_| ()).map_err(|e| e.to_string())
+    state
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .execute("DELETE FROM session_fts", [])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) fn get_app_preference(state: &DbState, key: &str) -> Option<String> {
-    state.0.lock().ok()?.query_row(
-        "SELECT value FROM app_preferences WHERE key = ?1",
-        [key],
-        |row| row.get(0),
-    ).ok()
+    state
+        .0
+        .lock()
+        .ok()?
+        .query_row(
+            "SELECT value FROM app_preferences WHERE key = ?1",
+            [key],
+            |row| row.get(0),
+        )
+        .ok()
 }
 
 pub(crate) fn set_app_preference(state: &DbState, key: &str, value: &str) -> Result<(), String> {
@@ -696,7 +746,8 @@ pub(crate) fn set_app_preference(state: &DbState, key: &str, value: &str) -> Res
         "INSERT INTO app_preferences(key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         [key, value],
-    ).map_err(|e| e.to_string())?;
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 

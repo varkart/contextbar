@@ -124,6 +124,8 @@ export interface SessionEntry {
   model?: string
   durationMinutes?: number
   isLive: boolean
+  /** Time the transcript recorded a recent explicit unanswered question. */
+  unansweredQuestionAt?: number
   errorCount: number
   /** Number of prompts submitted in this session. */
   promptCount: number
@@ -464,6 +466,20 @@ export interface WorktreeInfo {
   lastCommitSubject?: string
   /** A remote-tracking ref shares this branch's name — i.e. it's been pushed. */
   hasRemote: boolean
+  /** Committed changes since the worktree's common ancestor with the base ref. */
+  diffStat?: {
+    baseRef: string
+    filesChanged: number
+    insertions: number
+    deletions: number
+  } | null
+}
+
+export interface WorktreeReview {
+  baseRef: string | null
+  committedDiff: string
+  workingDiff: string
+  untrackedFiles: string[]
 }
 
 export interface BranchInfo {
