@@ -47,7 +47,10 @@ src-tauri/gen/
 docs/
 
 # AI assistant tooling (internal dev only)
-.claude/
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/ship
 .gemini/
 GEMINI.md
 repo-health-report.md
