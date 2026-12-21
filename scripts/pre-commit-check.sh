@@ -72,11 +72,11 @@ if [ -n "$NEW_MANIFESTS" ] && [ -z "$STAGED_MOD" ]; then
   warn "New manifest(s) added but src-tauri/src/engine/mod.rs not staged — did you register the tool in all_manifest_strs()?"
 fi
 
-# 4. New manifest added but .claude/llm-repos.md not updated
+# 4. New manifest added but .agents/llm-repos.md not updated
 if [ -n "$NEW_MANIFESTS" ]; then
-  REPOS_STAGED=$(git diff --cached --name-only | grep "\.claude/llm-repos\.md$" || true)
+  REPOS_STAGED=$(git diff --cached --name-only | grep "\.agents/llm-repos\.md$" || true)
   if [ -z "$REPOS_STAGED" ]; then
-    warn "New manifest added — update .claude/llm-repos.md with the GitHub/changelog URL for version monitoring"
+    warn "New manifest added — update .agents/llm-repos.md with the GitHub/changelog URL for version monitoring"
   fi
 fi
 

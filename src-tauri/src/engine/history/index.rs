@@ -235,7 +235,10 @@ pub fn list_sessions(
     for entry in sessions.values_mut() {
         // User prompts also land in history.jsonl. A newer prompt invalidates
         // the question even if its transcript entry has yet to be written.
-        if entry.unanswered_question_at.is_some_and(|asked_at| asked_at < entry.timestamp) {
+        if entry
+            .unanswered_question_at
+            .is_some_and(|asked_at| asked_at < entry.timestamp)
+        {
             entry.unanswered_question_at = None;
         }
         if let Some(&first) = first_ts.get(&entry.session_id) {

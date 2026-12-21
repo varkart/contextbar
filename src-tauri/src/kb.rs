@@ -568,7 +568,9 @@ pub(crate) fn search_shared_global_notes(query: &str, limit: usize) -> Vec<KbIte
     if dir.canonicalize().ok().as_ref() != Some(&dir) {
         return vec![];
     }
-    let Ok(entries) = std::fs::read_dir(&dir) else { return vec![] };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return vec![];
+    };
     let query = query.to_lowercase();
     let mut hits = Vec::new();
     const MAX_NOTE_BYTES: u64 = 64 * 1024;
@@ -576,26 +578,47 @@ pub(crate) fn search_shared_global_notes(query: &str, limit: usize) -> Vec<KbIte
         let path = entry.path();
         if !entry.file_type().is_ok_and(|ty| ty.is_file())
             || path.extension().and_then(|part| part.to_str()) != Some("md")
-            || path.file_stem().and_then(|part| part.to_str()).map(valid_id) != Some(Ok(()))
+            || path
+                .file_stem()
+                .and_then(|part| part.to_str())
+                .map(valid_id)
+                != Some(Ok(()))
         {
             continue;
         }
-        let Ok(file) = std::fs::File::open(&path) else { continue };
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
         let mut text = String::new();
-        if file.take(MAX_NOTE_BYTES + 1).read_to_string(&mut text).is_err()
+        if file
+            .take(MAX_NOTE_BYTES + 1)
+            .read_to_string(&mut text)
+            .is_err()
             || text.len() as u64 > MAX_NOTE_BYTES
         {
             continue;
         }
-        let Some(item) = parse_item(&path, Kind::Note, &text) else { continue };
-        let globally_shared = item.shared && (item.tags.is_empty()
-            || (item.tags.iter().any(|tag| tag.eq_ignore_ascii_case("global"))
-                && !item.tags.iter().any(|tag| tag.starts_with("repo:") || tag.starts_with("agent:"))));
-        if globally_shared && (item.title.to_lowercase().contains(&query)
-            || item.body.to_lowercase().contains(&query))
+        let Some(item) = parse_item(&path, Kind::Note, &text) else {
+            continue;
+        };
+        let globally_shared = item.shared
+            && (item.tags.is_empty()
+                || (item
+                    .tags
+                    .iter()
+                    .any(|tag| tag.eq_ignore_ascii_case("global"))
+                    && !item
+                        .tags
+                        .iter()
+                        .any(|tag| tag.starts_with("repo:") || tag.starts_with("agent:"))));
+        if globally_shared
+            && (item.title.to_lowercase().contains(&query)
+                || item.body.to_lowercase().contains(&query))
         {
             hits.push(item);
-            if hits.len() >= limit { break; }
+            if hits.len() >= limit {
+                break;
+            }
         }
     }
     hits

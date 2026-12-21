@@ -85,7 +85,11 @@ fn tool_status(name: &str, search_dirs: &[PathBuf]) -> ToolStatus {
             _ => {}
         }
     }
-    if inaccessible { ToolStatus::Unknown } else { ToolStatus::Missing }
+    if inaccessible {
+        ToolStatus::Unknown
+    } else {
+        ToolStatus::Missing
+    }
 }
 
 #[cfg(unix)]
